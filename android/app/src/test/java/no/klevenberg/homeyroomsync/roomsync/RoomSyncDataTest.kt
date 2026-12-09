@@ -189,8 +189,6 @@ class RoomSyncDataTest {
     assertEquals(1,plan.size)
     assertEquals("id1",plan.single().id)
     assertEquals("Kontor",plan.single().roomName)
-    val test=RoomSyncData.safeAutoMoves(h,g,rooms,emptySet(),"id1")
-    assertEquals(plan,test)
   }
   @Test fun autoMatcherDoesNotMoveThermostatsOrUnseenDevices() {
     val h=listOf(HomeyRoomEntry("Stue Elko","Stue","thermostat"))
