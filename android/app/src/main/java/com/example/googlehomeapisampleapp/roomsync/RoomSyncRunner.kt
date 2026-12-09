@@ -75,7 +75,6 @@ object RoomSyncRunner {
       }.sortedWith(compareBy({it.reason.contains("Soverom").not()},{it.name}))
       RoomSyncLog.setMissing(ctx,missing)
       val plan = RoomSyncData.match(homey.devices,deviceSnapshots,roomSnapshots)
-      RoomSyncLog.setSkipped(ctx,plan.skipped)
       // Limited to three exact light/socket matches to existing rooms per run.
       val eligible=RoomSyncData.safeAutoMoves(
         homey.devices,deviceSnapshots,roomSnapshots,

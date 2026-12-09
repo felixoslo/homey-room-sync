@@ -29,8 +29,25 @@ data class SyncProposal(val moves: List<ProposedMove>, val newRooms: List<String
 data class BatchReviewRow(
   val googleId: String, val deviceName: String, val currentRoomName: String,
   val currentRoomId: String?, val homeyRoom: String?,
-  val defaultChoice: String, val reason: String
+  val defaultChoice: RoomChoice, val reason: String,
+  /** Already in the Homey room (or nothing to decide): no review needed. */
+  val settled: Boolean = false
 )
+
+/** Persisted per Google device id; stored by enum name (format unchanged since v66). */
+enum class ReviewDecision {
+  KEEP, DROP, MANUAL;
+  companion object {
+    fun parse(raw: String?): ReviewDecision? = entries.firstOrNull { it.name == raw }
+  }
+}
+
+/** A room action for one device. Never persisted; only executed after confirmation. */
+sealed interface RoomChoice {
+  data object Keep : RoomChoice
+  data class MoveTo(val roomId: String) : RoomChoice
+  data class Create(val roomName: String) : RoomChoice
+}
 
 data class RoomReviewAnalysis(
   val candidates: List<GoogleDeviceEntry>,
@@ -44,17 +61,14 @@ data class RoomReviewAnalysis(
  *  default KEEP action. No room write happens during review.
  */
 object RoomSyncReviewQueue {
-  fun reviewed(decision:String):Boolean =
-    decision=="KEEP" || decision=="DROP" || decision=="MANUAL"
+  fun requiresReview(row:BatchReviewRow,decision:ReviewDecision?):Boolean =
+    !row.settled && decision==null
 
-  fun requiresReview(row:BatchReviewRow,decision:String):Boolean =
-    row.reason!="Allerede i riktig rom eller beholdes." && !reviewed(decision)
+  fun unresolved(rows:List<BatchReviewRow>,decisions:Map<String,ReviewDecision>):List<BatchReviewRow> =
+    rows.filter { requiresReview(it,decisions[it.googleId]) }
 
-  fun unresolved(rows:List<BatchReviewRow>,decisions:Map<String,String>):List<BatchReviewRow> =
-    rows.filter { requiresReview(it,decisions[it.googleId].orEmpty()) }
-
-  fun reviewedRows(rows:List<BatchReviewRow>,decisions:Map<String,String>):List<BatchReviewRow> =
-    rows.filter { reviewed(decisions[it.googleId].orEmpty()) }
+  fun reviewedRows(rows:List<BatchReviewRow>,decisions:Map<String,ReviewDecision>):List<BatchReviewRow> =
+    rows.filter { decisions[it.googleId]!=null }
 }
 
 
@@ -249,23 +263,24 @@ object RoomSyncData {
       val desired=unique?.room?.trim().orEmpty()
       val distinctGoogle=(byGoogleNames[normalize(g.name)]?.size ?: 0)==1
       val googleRoom=byRooms[normalize(desired)].orEmpty()
-      val choice=when {
-        !distinctGoogle || unique==null || desired.isEmpty() -> "KEEP"
-        googleRoom.size>1 -> "KEEP"
-        googleRoom.size==1 && googleRoom[0].id==g.roomId -> "KEEP"
-        googleRoom.size==1 -> "ROOM:"+googleRoom.single().id
-        else -> "CREATE:"+desired
+      val inPlace=distinctGoogle && unique!=null && desired.isNotEmpty() &&
+        googleRoom.size==1 && googleRoom[0].id==g.roomId
+      val choice:RoomChoice=when {
+        !distinctGoogle || unique==null || desired.isEmpty() -> RoomChoice.Keep
+        googleRoom.size>1 || inPlace -> RoomChoice.Keep
+        googleRoom.size==1 -> RoomChoice.MoveTo(googleRoom.single().id)
+        else -> RoomChoice.Create(desired)
       }
       val why=when {
         !distinctGoogle -> "Flere Google-enheter har samme navn. Velg manuelt."
         unique==null -> "Ingen entydig Homey-enhet. Beholdes som standard."
         desired.isEmpty() -> "Enheten har ikke et konkret rom i Homey."
         googleRoom.size>1 -> "Flere Google-rom med samme navn. Beholdes."
-        choice=="KEEP" -> "Allerede i riktig rom eller beholdes."
-        choice.startsWith("CREATE:") -> "Homey-rommet finnes ikke i Google Home."
+        inPlace -> "Allerede i riktig rom."
+        choice is RoomChoice.Create -> "Homey-rommet finnes ikke i Google Home."
         else -> "Entydig Homey-treff. Homey-rommet er prioritert."
       }
-      BatchReviewRow(g.id,g.name,actualRoom,g.roomId,desired.ifBlank {null},choice,why)
+      BatchReviewRow(g.id,g.name,actualRoom,g.roomId,desired.ifBlank {null},choice,why,settled=inPlace)
     }
     return RoomReviewAnalysis(googleCandidates,missing,results,rows)
   }

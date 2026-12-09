@@ -25,8 +25,8 @@ android {
     ndk { abiFilters += "arm64-v8a" }
     minSdk = 29
     targetSdk = 36
-    versionCode = 71
-    versionName = "1.36.0-sync-mode"
+    versionCode = 72
+    versionName = "1.37.0-viewmodel"
 
     // Store your GCP project web client ID and Playground OAuth Client ID in local.properties and
     // access them

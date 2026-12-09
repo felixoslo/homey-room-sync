@@ -44,22 +44,27 @@ object RoomSyncLog {
   fun setEnabled(ctx: Context, enabled: Boolean) {
     prefs(ctx).edit().putBoolean("sync_auto_mode_v71",enabled).apply()
   }
-  fun googleDecision(ctx: Context, id: String): String {
-    val json = try { JSONObject(prefs(ctx).getString("review_decisions_v1","{}")) }
-      catch (_: Exception) { JSONObject() }
-    return json.optString(id,"")
+  private fun decisionJson(ctx: Context): JSONObject =
+    try { JSONObject(prefs(ctx).getString("review_decisions_v1","{}")) }
+    catch (_: Exception) { JSONObject() }
+  fun googleDecision(ctx: Context, id: String): ReviewDecision? =
+    ReviewDecision.parse(decisionJson(ctx).optString(id,""))
+  fun googleDecisions(ctx: Context): Map<String,ReviewDecision> {
+    val json=decisionJson(ctx)
+    return json.keys().asSequence().mapNotNull { id ->
+      ReviewDecision.parse(json.optString(id))?.let { id to it }
+    }.toMap()
   }
-  @Synchronized fun setGoogleDecision(ctx: Context, id: String, decision: String) {
-    require(id.isNotBlank() && decision in setOf("","KEEP","DROP","MANUAL"))
+  @Synchronized fun setGoogleDecision(ctx: Context, id: String, decision: ReviewDecision?) {
+    require(id.isNotBlank())
     val storage=prefs(ctx)
-    val json = try { JSONObject(storage.getString("review_decisions_v1","{}")) }
-      catch (_: Exception) { JSONObject() }
-    if (decision.isBlank()) json.remove(id) else json.put(id,decision)
+    val json=decisionJson(ctx)
+    if (decision==null) json.remove(id) else json.put(id,decision.name)
     // Commit the decision and the automatic-sync exclusion as ONE transaction.
     // A confirmed Keep/Ignore must persist after app restart, and a partially
     // written choice must never allow a Google room auto-move.
     val ignored=ignoredGoogleIds(ctx).toMutableSet()
-    if(decision.isNotEmpty()) ignored.add(id) else ignored.remove(id)
+    if(decision!=null) ignored.add(id) else ignored.remove(id)
     val arr=JSONArray()
     ignored.take(300).forEach {arr.put(it)}
     check(storage.edit()
@@ -72,31 +77,7 @@ object RoomSyncLog {
       catch (_: Exception) { JSONArray() }
     return (0 until arr.length()).map { arr.optString(it) }.filter { it.isNotBlank() }.toSet()
   }
-  @Synchronized fun setGoogleIgnored(ctx: Context, id: String, ignored: Boolean) {
-    if (id.isBlank()) return
-    val ids = ignoredGoogleIds(ctx).toMutableSet()
-    if (ignored) ids.add(id) else ids.remove(id)
-    val arr = JSONArray()
-    ids.take(300).forEach { arr.put(it) }
-    prefs(ctx).edit().putString("ignored_google_device_ids",arr.toString()).apply()
-  }
-  fun ignoredMissingNames(ctx: Context): Set<String> {
-    val arr = try { JSONArray(prefs(ctx).getString("ignored_missing_names","[]")) }
-      catch (_: Exception) { JSONArray() }
-    return (0 until arr.length()).map { arr.optString(it) }.toSet()
-  }
-  @Synchronized fun setMissingIgnored(ctx: Context, name: String, ignored: Boolean) {
-    val n = RoomSyncData.normalize(name)
-    if (n.isBlank()) return
-    val ids = ignoredMissingNames(ctx).toMutableSet()
-    if (ignored) ids.add(n) else ids.remove(n)
-    val arr = JSONArray()
-    ids.take(300).forEach { arr.put(it) }
-    prefs(ctx).edit().putString("ignored_missing_names",arr.toString()).apply()
-  }
   fun lastV2Read(ctx: Context) = prefs(ctx).getLong("last_v2_read",0L)
-  fun lastV2Status(ctx: Context) =
-    prefs(ctx).getString("last_v2_status","Ingen komplett V2-lesetest registrert") ?: ""
   fun recordV2Read(ctx: Context, summary: String) {
     prefs(ctx).edit().putLong("last_v2_read",System.currentTimeMillis())
       .putString("last_v2_status",summary.take(500)).apply()
@@ -107,10 +88,6 @@ object RoomSyncLog {
   fun setStatus(ctx: Context, value: String) { prefs(ctx).edit().putString("status",value).apply() }
   fun structureId(ctx: Context) = prefs(ctx).getString("structure_id","") ?: ""
   fun setStructureId(ctx: Context, id: String) { prefs(ctx).edit().putString("structure_id",id).apply() }
-  fun defaultCloudHomeId(ctx: Context) = prefs(ctx).getString("cloud_home_default_id", "") ?: ""
-  fun markCloudHomeDefault(ctx: Context, id: String) = prefs(ctx).edit().putString("cloud_home_default_id",id).apply()
-  fun linkedRefreshHomeId(ctx: Context) = prefs(ctx).getString("linked_refresh_home_id", "") ?: ""
-  fun markLinkedRefresh(ctx: Context, id: String) = prefs(ctx).edit().putString("linked_refresh_home_id",id).apply()
   fun lastMissing(ctx: Context): List<SkippedDevice> {
     val arr=JSONArray(prefs(ctx).getString("missing_from_home", "[]"))
     return (0 until arr.length()).map { i ->
@@ -122,19 +99,6 @@ object RoomSyncLog {
     missing.take(150).forEach { arr.put(JSONObject().put("name",it.name).put("reason",it.reason)) }
     prefs(ctx).edit().putString("missing_from_home",arr.toString()).apply()
   }
-
-  fun lastSkipped(ctx: Context): List<SkippedDevice> {
-    val arr = JSONArray(prefs(ctx).getString("skipped","[]"))
-    return (0 until arr.length()).map { i ->
-      val obj = arr.getJSONObject(i)
-      SkippedDevice(obj.optString("name"),obj.optString("reason"))
-    }
-  }
-  fun setSkipped(ctx: Context, skipped: List<SkippedDevice>) {
-    val arr=JSONArray()
-    skipped.take(200).forEach { arr.put(JSONObject().put("name",it.name).put("reason",it.reason)) }
-    prefs(ctx).edit().putString("skipped",arr.toString()).apply()
-  }
   @Synchronized fun write(ctx: Context, kind: String, description: String) {
     val p=prefs(ctx)
     val list=try { JSONArray(p.getString("history","[]")) } catch (_: Exception) { JSONArray() }
@@ -142,9 +106,6 @@ object RoomSyncLog {
     val compact=JSONArray()
     for (i in maxOf(0,list.length()-200) until list.length()) compact.put(list.getJSONObject(i))
     p.edit().putString("history",compact.toString()).apply()
-  }
-  @Synchronized fun clearHistory(ctx: Context) {
-    prefs(ctx).edit().remove("history").apply()
   }
   fun history(ctx: Context): List<String> {
     val data=JSONArray(prefs(ctx).getString("history","[]"))

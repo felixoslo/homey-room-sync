@@ -148,22 +148,29 @@ class RoomSyncDataTest {
     val gg=listOf(GoogleDeviceEntry("g1","Wallplug","r1"),
       GoogleDeviceEntry("g2","Ukjent","r1"))
     val a=RoomSyncData.analyzeReview(hs,gg,rooms)
-    assertEquals("ROOM:r2",a.batchRows.single {it.googleId=="g1"}.defaultChoice)
-    assertEquals("KEEP",a.batchRows.single {it.googleId=="g2"}.defaultChoice)
+    assertEquals(RoomChoice.MoveTo("r2"),a.batchRows.single {it.googleId=="g1"}.defaultChoice)
+    assertEquals(RoomChoice.Keep,a.batchRows.single {it.googleId=="g2"}.defaultChoice)
+  }
+  @Test fun rowAlreadyInHomeyRoomIsSettled() {
+    val a=RoomSyncData.analyzeReview(
+      listOf(HomeyRoomEntry("Kontor lampe","Kontor","light")),
+      listOf(GoogleDeviceEntry("g1","Kontor lampe","r1")),
+      listOf(GoogleRoomEntry("r1","Kontor")))
+    assertTrue(a.batchRows.single().settled)
   }
   @Test fun bulkReviewMissingRoomNeedsExplicitCreateApproval() {
     val a=RoomSyncData.analyzeReview(
       listOf(HomeyRoomEntry("Bod lys","Bod","light")),
       listOf(GoogleDeviceEntry("g","Bod lys",null)),
       listOf(GoogleRoomEntry("r1","Stue")))
-    assertEquals("CREATE:Bod",a.batchRows.single().defaultChoice)
+    assertEquals(RoomChoice.Create("Bod"),a.batchRows.single().defaultChoice)
   }
   @Test fun bulkReviewAmbiguousNameNeverDefaultsToMove() {
     val a=RoomSyncData.analyzeReview(
       listOf(HomeyRoomEntry("Bad","Bad","light")),
       listOf(GoogleDeviceEntry("g1","Bad","x"),GoogleDeviceEntry("g2","Bad","y")),
       listOf(GoogleRoomEntry("x","Stue"),GoogleRoomEntry("y","Bad")))
-    assertTrue(a.batchRows.all {it.defaultChoice=="KEEP"})
+    assertTrue(a.batchRows.all {it.defaultChoice==RoomChoice.Keep})
   }
 
   @Test fun publicProxyRequiresTrustedHttpsAndRejectsRedirectLikeOrigins() {
@@ -225,44 +232,44 @@ class RoomSyncDataTest {
   }
   @Test fun reviewedQueueShrinksImmediatelyAfterKeepAndIgnore() {
     val rows=listOf(
-      BatchReviewRow("a","Bad","Bad","bad","Bad","KEEP",
+      BatchReviewRow("a","Bad","Bad","bad","Bad",RoomChoice.Keep,
         "Flere Google-enheter har samme navn. Velg manuelt."),
-      BatchReviewRow("b","Bad","Bad","bad","Bad","KEEP",
+      BatchReviewRow("b","Bad","Bad","bad","Bad",RoomChoice.Keep,
         "Flere Google-enheter har samme navn. Velg manuelt."),
-      BatchReviewRow("g","Garasje","Ute","ute",null,"KEEP",
+      BatchReviewRow("g","Garasje","Ute","ute",null,RoomChoice.Keep,
         "Ingen entydig Homey-enhet. Beholdes som standard."))
-    val decisions=mutableMapOf<String,String>()
+    val decisions=mutableMapOf<String,ReviewDecision>()
     assertEquals(3,RoomSyncReviewQueue.unresolved(rows,decisions).size)
-    decisions["a"]="KEEP"
+    decisions["a"]=ReviewDecision.KEEP
     assertEquals(listOf("b","g"),RoomSyncReviewQueue.unresolved(rows,decisions).map {it.googleId})
-    decisions["g"]="DROP"
+    decisions["g"]=ReviewDecision.DROP
     assertEquals(listOf("a","g"),RoomSyncReviewQueue.reviewedRows(rows,decisions).map {it.googleId})
     assertEquals(1,RoomSyncReviewQueue.unresolved(rows,decisions).size)
     decisions.remove("a")
     assertEquals(2,RoomSyncReviewQueue.unresolved(rows,decisions).size)
   }
   @Test fun defaultKeepIsNotReviewedUntilUserExplicitlyConfirms() {
-    val row=BatchReviewRow("a","Garasje","Ute","ute",null,"KEEP",
+    val row=BatchReviewRow("a","Garasje","Ute","ute",null,RoomChoice.Keep,
       "Ingen entydig Homey-enhet. Beholdes som standard.")
-    assertTrue(RoomSyncReviewQueue.requiresReview(row,""))
-    assertTrue(RoomSyncReviewQueue.requiresReview(row,"ROOM:garasje"))
-    assertTrue(!RoomSyncReviewQueue.requiresReview(row,"KEEP"))
-    assertTrue(!RoomSyncReviewQueue.requiresReview(row,"DROP"))
-    assertTrue(!RoomSyncReviewQueue.requiresReview(row,"MANUAL"))
+    assertTrue(RoomSyncReviewQueue.requiresReview(row,null))
+    // Unknown stored values (e.g. legacy "ROOM:x") never count as a decision.
+    assertTrue(RoomSyncReviewQueue.requiresReview(row,ReviewDecision.parse("ROOM:garasje")))
+    ReviewDecision.entries.forEach { assertTrue(!RoomSyncReviewQueue.requiresReview(row,it)) }
+    assertEquals(ReviewDecision.KEEP,ReviewDecision.parse("KEEP"))
   }
   @Test fun confirmedGoodRoomNeedsNoReviewButCanBeExplicitlyMarked() {
-    val row=BatchReviewRow("lamp","Kontor lampe","Kontor","r1","Kontor","KEEP",
-      "Allerede i riktig rom eller beholdes.")
-    assertTrue(!RoomSyncReviewQueue.requiresReview(row,""))
+    val row=BatchReviewRow("lamp","Kontor lampe","Kontor","r1","Kontor",RoomChoice.Keep,
+      "Allerede i riktig rom.",settled=true)
+    assertTrue(!RoomSyncReviewQueue.requiresReview(row,null))
     assertTrue(RoomSyncReviewQueue.reviewedRows(listOf(row),emptyMap()).isEmpty())
-    assertEquals(1,RoomSyncReviewQueue.reviewedRows(listOf(row),mapOf("lamp" to "KEEP")).size)
+    assertEquals(1,RoomSyncReviewQueue.reviewedRows(listOf(row),mapOf("lamp" to ReviewDecision.KEEP)).size)
   }
   @Test fun duplicateNamesAreTrackedByGoogleIdNotByName() {
     val rows=listOf(
-      BatchReviewRow("id1","Bad","Bad","r","Bad","KEEP","Samme navn"),
-      BatchReviewRow("id2","Bad","Bad","r","Bad","KEEP","Samme navn")
+      BatchReviewRow("id1","Bad","Bad","r","Bad",RoomChoice.Keep,"Samme navn"),
+      BatchReviewRow("id2","Bad","Bad","r","Bad",RoomChoice.Keep,"Samme navn")
     )
-    assertEquals(listOf("id2"),RoomSyncReviewQueue.unresolved(rows,mapOf("id1" to "KEEP")).map {it.googleId})
+    assertEquals(listOf("id2"),RoomSyncReviewQueue.unresolved(rows,mapOf("id1" to ReviewDecision.KEEP)).map {it.googleId})
   }
 
 }
