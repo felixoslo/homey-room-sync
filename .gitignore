@@ -1,0 +1,12 @@
+# Secrets and signing — never commit
+local.properties
+*.jks
+*.keystore
+*.env
+**/room_sync_token
+# Build output
+build/
+.gradle/
+*.apk
+*.aab
+__pycache__/
